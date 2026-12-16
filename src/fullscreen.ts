@@ -1,11 +1,12 @@
-// Fullscreen: entered from a visible button, kept by every later click or tap, left with
-// three Escapes.
+// Fullscreen: entered from one button before the loading page, kept by every later click or
+// tap, left with three Escapes.
 //
 // Browsers only allow fullscreen from a user gesture, and asking for it on the very first
-// click anywhere collided with the buttons under that click. So the first entry now comes
-// from its own button on the loading screen (#ld-fs). Once the visitor has been in
-// fullscreen, every click or tap also counts as a check: if the page is not fullscreen and
-// the visitor did not leave on purpose, that click puts it back. Leaving on purpose means
+// click anywhere collided with the buttons under that click. So the first entry comes from
+// its own small button (#ld-fs) on a gate that sits in front of the loading page and is shown
+// nowhere else. Once the visitor has been in fullscreen, every click or tap also counts as a
+// check, on top of doing whatever it normally does: if the page is not fullscreen and the
+// visitor did not leave on purpose, that click puts it back. Leaving on purpose means
 // pressing Escape the required number of times (three), which is also the only exit that
 // is final. Escape is also how a menu closes, so a single Escape must never throw the
 // visitor out: where the Keyboard Lock API exists (Chromium, while fullscreen) Escape is
@@ -13,7 +14,7 @@
 // within a short window leave fullscreen, a lone press does nothing here. An Escape that
 // closes a menu is never counted. Browsers without Keyboard Lock (Firefox, Safari) reserve
 // Escape for themselves and cannot be counted, so there any exit counts as a deliberate one
-// and nothing pulls the visitor back in. The button is the way back in at any time.
+// and nothing pulls the visitor back in.
 
 const ESC_PRESSES_TO_EXIT = 3
 const ESC_WINDOW_MS = 2200
@@ -26,10 +27,23 @@ type LockableKeyboard = { lock?: (codes?: string[]) => Promise<void>; unlock?: (
 export function initFullscreen(isOverlayBusy: () => boolean): void {
   const root = document.documentElement
   const button = document.getElementById('ld-fs') as HTMLButtonElement | null
+  const gate = document.getElementById('fs-gate')
+  // Hand the loading page over once the gate is answered (or when there is nothing to ask).
+  const openLoading = (): void => {
+    gate?.remove()
+    const loading = document.getElementById('loading')
+    loading?.querySelectorAll('[inert]').forEach((el) => el.removeAttribute('inert'))
+    if (loading && !loading.classList.contains('is-touch')) {
+      const skip = document.getElementById('ld-skip') as HTMLButtonElement | null
+      const next = document.getElementById('ld-next') as HTMLButtonElement | null
+      ;(skip && !skip.hidden ? skip : next)?.focus({ preventScroll: true })
+    }
+  }
   if (!document.fullscreenEnabled || typeof root.requestFullscreen !== 'function') {
-    button?.setAttribute('hidden', '')
+    openLoading()
     return
   }
+  button?.focus({ preventScroll: true })
 
   const keyboard = (navigator as Navigator & { keyboard?: LockableKeyboard }).keyboard
   let enteredOnce = false // fullscreen has been established at least once
@@ -56,29 +70,24 @@ export function initFullscreen(isOverlayBusy: () => boolean): void {
     }
   }
 
-  const syncButton = (): void => {
-    if (button) button.hidden = !!document.fullscreenElement
-  }
-  syncButton()
-
-  // The button is an explicit choice, so it works at any time, including after a deliberate exit.
+  // The gate button is the one place fullscreen is asked for. It opens the loading page whatever
+  // the browser answers, so a refusal never traps the visitor on the gate.
   button?.addEventListener('click', () => {
-    leftOnPurpose = false
     request()
+    openLoading()
   })
 
   // Every click or tap is a fullscreen check once the visitor has been in fullscreen. It only
-  // reads the event (no preventDefault / stopPropagation), so the click still reaches the page.
-  // Only what the browser counts as user activation can start fullscreen: a mouse press, or the
-  // release of a touch / pen contact. A touch pointerdown would be refused.
-  const onPointer = (e: Event): void => {
+  // reads the event (no preventDefault / stopPropagation), and a mouse click asks on the click
+  // itself, after the press and release have already gone to their target, so the click still
+  // does its normal job. A touch or pen contact is a user gesture when it is released.
+  const check = (e: Event): void => {
     if (!enteredOnce || leftOnPurpose || document.fullscreenElement) return
-    if (!(e instanceof PointerEvent)) return
-    const activates = e.type === 'pointerdown' ? e.pointerType === 'mouse' : e.pointerType !== 'mouse'
-    if (activates) request()
+    if (e.type === 'pointerup' && (e as PointerEvent).pointerType === 'mouse') return
+    request()
   }
-  window.addEventListener('pointerdown', onPointer, { capture: true, passive: true })
-  window.addEventListener('pointerup', onPointer, { capture: true, passive: true })
+  window.addEventListener('click', check, { capture: true, passive: true })
+  window.addEventListener('pointerup', check, { capture: true, passive: true })
 
   const hint = (text: string): void => {
     if (!hintEl) {
@@ -151,7 +160,6 @@ export function initFullscreen(isOverlayBusy: () => boolean): void {
         // nothing locked
       }
     }
-    syncButton()
   })
 
   window.addEventListener('keydown', (e) => {
