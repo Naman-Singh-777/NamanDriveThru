@@ -1,5 +1,4 @@
 import type { InputState } from './controls'
-import { initialFullscreenPending } from '../fullscreen'
 
 // On-screen touch controls for phones/tablets: a D-pad (accelerate/reverse/steer)
 // plus a separate brake button, both mutating the SAME InputState object the
@@ -51,23 +50,15 @@ function bindHoldButton(id: string, onChange: (pressed: boolean) => void): void 
   el.addEventListener('contextmenu', (e) => e.preventDefault())
 }
 
-// Best-effort fullscreen + landscape lock for the browsers that support it
-// (mainly Android Chrome; the Screen Orientation Lock API has no effect on
-// iOS Safari at all). Must run inside a real user-gesture handler, so it's
-// attempted on the first touch anywhere on the controls. Failures are
-// expected and silently ignored -- the CSS "rotate your device" overlay in
-// index.html is the actual guaranteed fallback when locking isn't possible.
+// Best-effort landscape lock for the browsers that support it (mainly Android Chrome; the
+// Screen Orientation Lock API has no effect on iOS Safari at all). It only works while the
+// page is fullscreen, and fullscreen now starts from the button on the loading screen (see
+// fullscreen.ts), so the lock is tried on the first touch and again whenever fullscreen is
+// entered. Failures are expected and silently ignored -- the CSS "rotate your device"
+// overlay in index.html is the actual guaranteed fallback when locking isn't possible.
 function tryLockLandscapeOnce(): void {
-  let tried = false
   const attempt = async () => {
-    if (tried) return
-    tried = true
     try {
-      const el = document.documentElement as HTMLElement & { requestFullscreen?: () => Promise<void> }
-      // Only during the one-time initial entry: never re-request after it has settled or the visitor left.
-      if (initialFullscreenPending() && document.fullscreenElement == null && el.requestFullscreen) {
-        await el.requestFullscreen().catch(() => {})
-      }
       const orientation = screen.orientation as (ScreenOrientation & { lock?: (o: string) => Promise<void> }) | undefined
       await orientation?.lock?.('landscape').catch(() => {})
     } catch {
@@ -75,6 +66,9 @@ function tryLockLandscapeOnce(): void {
     }
   }
   window.addEventListener('pointerdown', attempt, { once: true, passive: true })
+  document.addEventListener('fullscreenchange', () => {
+    if (document.fullscreenElement) void attempt()
+  })
 }
 
 // WEB-PHASE-4 REDO Phase 7: live input-mode detection for convertible/

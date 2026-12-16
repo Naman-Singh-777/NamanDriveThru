@@ -1,83 +1,84 @@
-// Fullscreen on the first click, tap or key press, with a three-press Escape to leave it.
+// Fullscreen: entered from a visible button, kept by every later click or tap, left with
+// three Escapes.
 //
-// Browsers only allow fullscreen from a user gesture, so the page asks for it
-// exactly once, straight from the first activating gesture (see EntryState: one
-// attempt, never repeated, whatever the outcome). Escape is also how a menu closes, so a single
-// Escape must never throw the visitor out of fullscreen. Where the Keyboard
-// Lock API exists (Chromium, while fullscreen) Escape is delivered to the page
-// instead of the browser, and this module counts presses: three within a short
-// window leave fullscreen, a lone press does nothing here. An Escape that
-// closes a menu is never counted. Browsers without Keyboard Lock (Firefox,
-// Safari) reserve Escape for themselves, so there it exits natively.
+// Browsers only allow fullscreen from a user gesture, and asking for it on the very first
+// click anywhere collided with the buttons under that click. So the first entry now comes
+// from its own button on the loading screen (#ld-fs). Once the visitor has been in
+// fullscreen, every click or tap also counts as a check: if the page is not fullscreen and
+// the visitor did not leave on purpose, that click puts it back. Leaving on purpose means
+// pressing Escape the required number of times (three), which is also the only exit that
+// is final. Escape is also how a menu closes, so a single Escape must never throw the
+// visitor out: where the Keyboard Lock API exists (Chromium, while fullscreen) Escape is
+// delivered to the page instead of the browser, and this module counts presses: three
+// within a short window leave fullscreen, a lone press does nothing here. An Escape that
+// closes a menu is never counted. Browsers without Keyboard Lock (Firefox, Safari) reserve
+// Escape for themselves and cannot be counted, so there any exit counts as a deliberate one
+// and nothing pulls the visitor back in. The button is the way back in at any time.
 
 const ESC_PRESSES_TO_EXIT = 3
 const ESC_WINDOW_MS = 2200
-const GESTURES = ['pointerdown', 'pointerup', 'keydown'] as const
-
-// One-time onboarding state. The first activating gesture asks for fullscreen once;
-// whatever happens next is final. A refusal is not retried and a later exit is never
-// answered by pulling the visitor back in. Only ever moves forward.
-type EntryState =
-  | 'INITIAL_LOADING_FULLSCREEN_PENDING'
-  | 'FULLSCREEN_REQUESTED'
-  | 'INITIAL_FULLSCREEN_ESTABLISHED'
-  | 'FULLSCREEN_EXITED_AFTER_INITIAL_ENTRY'
-  | 'INITIAL_FULLSCREEN_UNAVAILABLE'
+// An exit this soon after an Escape key press is that Escape (a long press, or a browser
+// that does not hand Escape to the page), not an accident.
+const NATIVE_ESC_MS = 900
 
 type LockableKeyboard = { lock?: (codes?: string[]) => Promise<void>; unlock?: () => void }
 
-let state: EntryState = 'INITIAL_LOADING_FULLSCREEN_PENDING'
-
-// True only until the single initial attempt has been made (or fullscreen is ruled out).
-// Lets other first-gesture code (touchControls) skip its own fullscreen request afterwards.
-export const initialFullscreenPending = (): boolean => state === 'INITIAL_LOADING_FULLSCREEN_PENDING'
-
 export function initFullscreen(isOverlayBusy: () => boolean): void {
   const root = document.documentElement
+  const button = document.getElementById('ld-fs') as HTMLButtonElement | null
   if (!document.fullscreenEnabled || typeof root.requestFullscreen !== 'function') {
-    state = 'INITIAL_FULLSCREEN_UNAVAILABLE'
+    button?.setAttribute('hidden', '')
     return
   }
 
   const keyboard = (navigator as Navigator & { keyboard?: LockableKeyboard }).keyboard
+  let enteredOnce = false // fullscreen has been established at least once
+  let leftOnPurpose = false // the visitor chose to leave: clicks no longer pull them back
+  let ourExit = false // the exit below came from our own three-Escape count
+  let lockActive = false // Escape is being delivered to the page, so a lone press never exits
+  let requesting = false
+  let lastEscAt = -Infinity
   let presses = 0
   let pressTimer: number | undefined
   let hintEl: HTMLElement | null = null
   let hintTimer: number | undefined
 
-  const stopListening = (): void => {
-    for (const type of GESTURES) window.removeEventListener(type, onGesture, true)
-  }
-
-  // Only what the browser counts as user activation can start fullscreen: a mouse press,
-  // the release of a touch/pen contact, or a key other than Escape (which also closes menus).
-  // A touch pointerdown would be refused, so it must not use up the single attempt.
-  const activates = (e: Event): boolean => {
-    if (e instanceof KeyboardEvent) return e.code !== 'Escape'
-    if (e instanceof PointerEvent) return e.type === 'pointerdown' ? e.pointerType === 'mouse' : e.pointerType !== 'mouse'
-    return false
-  }
-
-  // Runs inside the gesture's own event handler (so the browser sees real activation) and
-  // never calls preventDefault/stopPropagation, so the same click still reaches the page.
-  const onGesture = (e: Event): void => {
-    if (state !== 'INITIAL_LOADING_FULLSCREEN_PENDING' || !activates(e)) return
-    state = 'FULLSCREEN_REQUESTED'
-    stopListening() // one attempt only
+  const request = (): void => {
+    if (requesting || document.fullscreenElement) return
+    requesting = true
+    const done = (): void => {
+      requesting = false
+    }
     try {
-      Promise.resolve(root.requestFullscreen({ navigationUI: 'hide' })).then(
-        () => {
-          if (state === 'FULLSCREEN_REQUESTED' && document.fullscreenElement) state = 'INITIAL_FULLSCREEN_ESTABLISHED'
-        },
-        () => {
-          if (state === 'FULLSCREEN_REQUESTED') state = 'INITIAL_FULLSCREEN_UNAVAILABLE' // refused: carry on normally
-        },
-      )
+      Promise.resolve(root.requestFullscreen({ navigationUI: 'hide' })).then(done, done)
     } catch {
-      state = 'INITIAL_FULLSCREEN_UNAVAILABLE'
+      done()
     }
   }
-  for (const type of GESTURES) window.addEventListener(type, onGesture, { capture: true, passive: true })
+
+  const syncButton = (): void => {
+    if (button) button.hidden = !!document.fullscreenElement
+  }
+  syncButton()
+
+  // The button is an explicit choice, so it works at any time, including after a deliberate exit.
+  button?.addEventListener('click', () => {
+    leftOnPurpose = false
+    request()
+  })
+
+  // Every click or tap is a fullscreen check once the visitor has been in fullscreen. It only
+  // reads the event (no preventDefault / stopPropagation), so the click still reaches the page.
+  // Only what the browser counts as user activation can start fullscreen: a mouse press, or the
+  // release of a touch / pen contact. A touch pointerdown would be refused.
+  const onPointer = (e: Event): void => {
+    if (!enteredOnce || leftOnPurpose || document.fullscreenElement) return
+    if (!(e instanceof PointerEvent)) return
+    const activates = e.type === 'pointerdown' ? e.pointerType === 'mouse' : e.pointerType !== 'mouse'
+    if (activates) request()
+  }
+  window.addEventListener('pointerdown', onPointer, { capture: true, passive: true })
+  window.addEventListener('pointerup', onPointer, { capture: true, passive: true })
 
   const hint = (text: string): void => {
     if (!hintEl) {
@@ -114,35 +115,49 @@ export function initFullscreen(isOverlayBusy: () => boolean): void {
   }
 
   const leave = (): void => {
-    state = 'FULLSCREEN_EXITED_AFTER_INITIAL_ENTRY' // a deliberate exit: never pull them back in
+    ourExit = true
     resetPresses()
-    stopListening()
-    try {
-      keyboard?.unlock?.()
-    } catch {
-      // nothing locked
-    }
     if (document.fullscreenElement) void document.exitFullscreen().catch(() => {})
   }
 
   document.addEventListener('fullscreenchange', () => {
     if (document.fullscreenElement) {
-      if (state === 'INITIAL_LOADING_FULLSCREEN_PENDING' || state === 'FULLSCREEN_REQUESTED') {
-        state = 'INITIAL_FULLSCREEN_ESTABLISHED'
-        stopListening()
-      }
+      enteredOnce = true
+      leftOnPurpose = false
+      ourExit = false
       // Deliver Escape to the page while fullscreen so a single press is ours.
-      void keyboard?.lock?.(['Escape']).catch(() => {})
+      if (keyboard?.lock) {
+        void keyboard.lock(['Escape']).then(
+          () => {
+            lockActive = true
+          },
+          () => {
+            lockActive = false
+          },
+        )
+      }
     } else {
-      // Any exit means the visitor chose to leave (our three Escapes, a browser
-      // Escape where Keyboard Lock is missing, F11, a long Escape hold), so
-      // never drag them back in on the next click.
-      leave()
+      // Deliberate: our three Escapes, an Escape the browser took itself, or a browser that
+      // cannot give us Escape at all. Anything else (F11, a system gesture, focus loss) is not,
+      // and the next click or tap goes back in.
+      const deliberate = ourExit || !lockActive || performance.now() - lastEscAt < NATIVE_ESC_MS
+      if (deliberate) leftOnPurpose = true
+      ourExit = false
+      lockActive = false
+      resetPresses()
+      try {
+        keyboard?.unlock?.()
+      } catch {
+        // nothing locked
+      }
     }
+    syncButton()
   })
 
   window.addEventListener('keydown', (e) => {
-    if (e.code !== 'Escape' || e.repeat || !document.fullscreenElement) return
+    if (e.code !== 'Escape') return
+    lastEscAt = performance.now()
+    if (e.repeat || !document.fullscreenElement) return
     // Closing (or opening) a menu is what this Escape is for: not counted.
     if (isOverlayBusy()) {
       resetPresses()
