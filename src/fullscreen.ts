@@ -1,26 +1,26 @@
-// Fullscreen: entered from one button before the loading page, kept by every later click or
-// tap, left with three Escapes.
+// Fullscreen: entered from one button before the loading page, kept by every later click, tap
+// or key press, left with three Escapes.
 //
 // Browsers only allow fullscreen from a user gesture, and asking for it on the very first
 // click anywhere collided with the buttons under that click. So the first entry comes from
 // its own small button (#ld-fs) on a gate that sits in front of the loading page and is shown
-// nowhere else. Once the visitor has been in fullscreen, every click or tap also counts as a
-// check, on top of doing whatever it normally does: if the page is not fullscreen and the
-// visitor did not leave on purpose, that click puts it back. Leaving on purpose means
-// pressing Escape the required number of times (three), which is also the only exit that
-// is final. Escape is also how a menu closes, so a single Escape must never throw the
+// nowhere else. Once the visitor has been in fullscreen, every click, tap or key press also
+// counts as a check, and it runs first: if the page is not fullscreen and the visitor did not
+// leave on purpose, that input puts it back, then does whatever it normally does. Leaving on
+// purpose means pressing Escape the required number of times (three), which is the only exit
+// that is final. Escape is also how a menu closes, so a single Escape must never throw the
 // visitor out: where the Keyboard Lock API exists (Chromium, while fullscreen) Escape is
 // delivered to the page instead of the browser, and this module counts presses: three
 // within a short window leave fullscreen, a lone press does nothing here. An Escape that
-// closes a menu is never counted. Browsers without Keyboard Lock (Firefox, Safari) reserve
-// Escape for themselves and cannot be counted, so there any exit counts as a deliberate one
-// and nothing pulls the visitor back in.
+// closes a menu is never counted. Where Escape cannot be delivered (Firefox, Safari, phones)
+// the browser does the exit itself, so each exit is counted instead: the first two are pulled
+// back by the next input, the third within a short window is final.
 
 const ESC_PRESSES_TO_EXIT = 3
 const ESC_WINDOW_MS = 2200
-// An exit this soon after an Escape key press is that Escape (a long press, or a browser
-// that does not hand Escape to the page), not an accident.
-const NATIVE_ESC_MS = 900
+// Where Escape cannot be counted, this many browser-made exits inside the window are final.
+const NATIVE_EXITS_TO_LEAVE = 3
+const NATIVE_EXIT_WINDOW_MS = 10000
 
 type LockableKeyboard = { lock?: (codes?: string[]) => Promise<void>; unlock?: () => void }
 
@@ -51,7 +51,7 @@ export function initFullscreen(isOverlayBusy: () => boolean): void {
   let ourExit = false // the exit below came from our own three-Escape count
   let lockActive = false // Escape is being delivered to the page, so a lone press never exits
   let requesting = false
-  let lastEscAt = -Infinity
+  let exitTimes: number[] = []
   let presses = 0
   let pressTimer: number | undefined
   let hintEl: HTMLElement | null = null
@@ -77,17 +77,20 @@ export function initFullscreen(isOverlayBusy: () => boolean): void {
     openLoading()
   })
 
-  // Every click or tap is a fullscreen check once the visitor has been in fullscreen. It only
-  // reads the event (no preventDefault / stopPropagation), and a mouse click asks on the click
-  // itself, after the press and release have already gone to their target, so the click still
-  // does its normal job. A touch or pen contact is a user gesture when it is released.
+  // Every click, tap or key press is a fullscreen check once the visitor has been in fullscreen.
+  // It runs first (capture phase) and only reads the event (no preventDefault / stopPropagation),
+  // so the input still does its normal job right after. A mouse click asks on the click itself;
+  // a touch or pen contact is a user gesture when it is released; a key counts on key down.
+  // Escape is left alone: it is the exit.
   const check = (e: Event): void => {
     if (!enteredOnce || leftOnPurpose || document.fullscreenElement) return
     if (e.type === 'pointerup' && (e as PointerEvent).pointerType === 'mouse') return
+    if (e.type === 'keydown' && (e as KeyboardEvent).code === 'Escape') return
     request()
   }
   window.addEventListener('click', check, { capture: true, passive: true })
   window.addEventListener('pointerup', check, { capture: true, passive: true })
+  window.addEventListener('keydown', check, { capture: true, passive: true })
 
   const hint = (text: string): void => {
     if (!hintEl) {
@@ -146,11 +149,20 @@ export function initFullscreen(isOverlayBusy: () => boolean): void {
         )
       }
     } else {
-      // Deliberate: our three Escapes, an Escape the browser took itself, or a browser that
-      // cannot give us Escape at all. Anything else (F11, a system gesture, focus loss) is not,
-      // and the next click or tap goes back in.
-      const deliberate = ourExit || !lockActive || performance.now() - lastEscAt < NATIVE_ESC_MS
-      if (deliberate) leftOnPurpose = true
+      // Deliberate only when it is our own three Escapes, or the third browser-made exit in a
+      // row where Escape cannot be counted. Anything else (one Escape the browser took, F11, a
+      // swipe, focus loss) is not, and the next click, tap or key goes back in.
+      let deliberate = ourExit
+      if (!deliberate && !lockActive) {
+        const now = performance.now()
+        exitTimes = exitTimes.filter((t) => now - t < NATIVE_EXIT_WINDOW_MS)
+        exitTimes.push(now)
+        deliberate = exitTimes.length >= NATIVE_EXITS_TO_LEAVE
+      }
+      if (deliberate) {
+        leftOnPurpose = true
+        exitTimes = []
+      }
       ourExit = false
       lockActive = false
       resetPresses()
@@ -164,8 +176,8 @@ export function initFullscreen(isOverlayBusy: () => boolean): void {
 
   window.addEventListener('keydown', (e) => {
     if (e.code !== 'Escape') return
-    lastEscAt = performance.now()
-    if (e.repeat || !document.fullscreenElement) return
+    // Without the lock the browser keeps this Escape; the exit itself is counted above.
+    if (e.repeat || !document.fullscreenElement || !lockActive) return
     // Closing (or opening) a menu is what this Escape is for: not counted.
     if (isOverlayBusy()) {
       resetPresses()
