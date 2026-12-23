@@ -20,8 +20,10 @@ import { createCheckpoints, updateCheckpoints, triggerActivation, type Checkpoin
 import { playActivationChime } from './vehicle/checkpointAudio'
 import { warmLightspeed } from './vehicle/lightspeed'
 import { addRoadEndCaps, type RoadEndCapDef } from './scene/roadEndCaps'
+import { applyCarShadowStandIn, applyCheapCarGlass } from './scene/carRenderCost'
 import { initOverlay, requestOpenOverlay, isOverlayOpen, isOverlayBusy, preloadOverlayData, warmTrackDurations } from './overlay'
 import { initFullscreen } from './fullscreen'
+import { createAdaptiveResolution } from './adaptiveResolution'
 import { isTutorialActive, markLoaded, waitForStart } from './loading/tutorial'
 import { initAchievements, registerVisit, hasVisited, notifyOverlayClosed } from './vehicle/achievements'
 import { initDeterrence } from './security/deterrence'
@@ -56,7 +58,8 @@ window.addEventListener('unhandledrejection', (e) => showError(`Fatal error:\n${
 async function main(): Promise<void> {
   const canvas = document.getElementById('app') as HTMLCanvasElement
   const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' })
-  renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2))
+  const basePixelRatio = Math.min(window.devicePixelRatio, 2)
+  renderer.setPixelRatio(basePixelRatio)
   renderer.setSize(window.innerWidth, window.innerHeight)
   renderer.outputColorSpace = THREE.SRGBColorSpace
   // The Blender file renders with the AgX view transform at +0.4 exposure (2^0.4 = 1.32).
@@ -487,6 +490,11 @@ async function main(): Promise<void> {
     if ((o as THREE.Mesh).isMesh && isCameraObstacle(o.name)) cameraObstacles.push(o)
   })
 
+  // The car is over half of the map's triangles and was drawn three times a frame (picture, shadow
+  // map, and the transmission buffer its glass asked for). See carRenderCost.ts: same look, a
+  // fraction of the GPU work. Done here so the new shaders compile behind the loading screen.
+  console.log('[car shadow stand-in]', applyCarShadowStandIn(env.vehicleRoot, scene), 'glass parts:', applyCheapCarGlass(env.vehicleRoot))
+
   loadingFill.style.width = '100%'
   // The world is genuinely loaded. Draw one frame now so the first real frame under the fading
   // loading screen does not stall on shader compilation, then wait for SKIP TUTORIAL / START.
@@ -508,13 +516,26 @@ async function main(): Promise<void> {
   // drivable, not the instant bindTouchControls() runs earlier in main().
   document.documentElement.classList.add('is-ready')
 
-  const clock = new THREE.Clock()
+  // Frame timing comes from the browser's own frame timestamp (what requestAnimationFrame hands
+  // to its callback), not from a clock read at some random point inside the callback. The
+  // timestamp is locked to the display's refresh, so frame-to-frame time stays even and the
+  // physics accumulator does not flip between 0 and 2 steps from timing noise alone.
   const FIXED_DT = 1 / 60
+  // If a frame is late, at most this many physics steps catch up in one go. More would make the
+  // slow frame slower still (a spiral); the backlog beyond it is dropped instead.
+  const MAX_STEPS_PER_FRAME = 4
   let accumulator = 0
+  let lastFrameAt = -1
+  let elapsed = 0
+  const adaptive = createAdaptiveResolution(renderer, basePixelRatio)
 
-  function animate(): void {
+  function animate(now: number): void {
     requestAnimationFrame(animate)
-    const frameDt = Math.min(clock.getDelta(), 0.1)
+    const rawDt = lastFrameAt < 0 ? 0 : Math.max(0, (now - lastFrameAt) / 1000)
+    lastFrameAt = now
+    elapsed += rawDt
+    adaptive.frame(now)
+    const frameDt = Math.min(rawDt, 0.1)
     accumulator += frameDt
 
     // WEB-PHASE-4: freeze driving/physics while a checkpoint overlay is open
@@ -522,12 +543,15 @@ async function main(): Promise<void> {
     // keeps running exactly as before so the 3D scene stays visible/animated
     // behind the glass panel, only the physics step is skipped.
     if (!isOverlayOpen()) {
-      while (accumulator >= FIXED_DT) {
+      let steps = 0
+      while (accumulator >= FIXED_DT && steps < MAX_STEPS_PER_FRAME) {
         vehicle.applyControls(input, FIXED_DT)
         world.step()
         vehicle.postStep()
         accumulator -= FIXED_DT
+        steps++
       }
+      if (accumulator >= FIXED_DT) accumulator %= FIXED_DT
     } else {
       // don't let elapsed real time pile up in the accumulator while paused,
       // or closing the overlay would replay a burst of catch-up physics steps
@@ -590,12 +614,12 @@ async function main(): Promise<void> {
       camera.position.z += (Math.random() - 0.5) * 2 * mag
     }
 
-    sky.update(clock.elapsedTime, camera)
+    sky.update(elapsed, camera)
 
     // WEB-PHASE-4: checkpoint pads always animate/update (so their glass
     // shader keeps running even while the overlay is open), but the floating
     // "OPEN <Enter>" DOM prompt is suppressed while the overlay has focus.
-    activeCheckpoint = updateCheckpoints(checkpoints, vehicle, camera, clock.elapsedTime, frameDt)
+    activeCheckpoint = updateCheckpoints(checkpoints, vehicle, camera, elapsed, frameDt)
     {
       const prog = fly ? easeInOut(fly.t) : camMode === 'overview' ? 1 : 0
       const a = Math.min(1, Math.max(0, (prog - 0.7) / 0.3))
@@ -607,7 +631,7 @@ async function main(): Promise<void> {
 
     renderer.render(scene, camera)
   }
-  animate()
+  requestAnimationFrame(animate)
 }
 
 main().catch((err) => showError(`Failed to start:\n${err?.message ?? err}`))
