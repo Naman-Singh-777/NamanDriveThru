@@ -1,15 +1,15 @@
 import type { WebGLRenderer } from 'three'
 
 // Keeps the frame rate smooth on weaker GPUs by trading a little sharpness for speed, and only
-// when it has to. The game starts at full resolution. If frames keep taking longer than a 48 fps
-// budget it steps the render resolution down (a few steps, never below about half), and if the
+// when it has to. The game starts at full resolution. If frames keep taking longer than a 42 fps
+// budget it steps the render resolution down (two small steps, never below 80%), and if the
 // machine then runs comfortably for a good while it steps back up. A step that just failed is not
 // retried for a minute, so it settles instead of flip-flopping. Only the canvas resolution
 // changes: the page layout, the camera and everything drawn stay exactly the same.
 
-const STEPS = [1, 0.85, 0.72, 0.62, 0.54] // fractions of the starting pixel ratio
+const STEPS = [1, 0.9, 0.8] // fractions of the starting pixel ratio: never below 80% of full
 const WINDOW = 40 // frames averaged before a decision
-const SLOW_MS = 21 // average above this (under ~48 fps) is too slow
+const SLOW_MS = 24 // average above this (under ~42 fps) is too slow
 const FAST_MS = 18 // average under this (~56 fps or better) is comfortable
 const DOWN_COOLDOWN_MS = 1200
 const UP_AFTER_MS = 8000 // comfortable for this long before trying a step up
@@ -21,7 +21,7 @@ export interface AdaptiveResolution {
 }
 
 export function createAdaptiveResolution(renderer: WebGLRenderer, basePixelRatio: number): AdaptiveResolution {
-  const ratios = STEPS.map((f) => Math.max(0.5, basePixelRatio * f)).filter((r, i, a) => i === 0 || r < a[i - 1] - 0.02)
+  const ratios = STEPS.map((f) => Math.max(0.75, basePixelRatio * f)).filter((r, i, a) => i === 0 || r < a[i - 1] - 0.02)
   let level = 0
   let last = -1
   const window: number[] = []
