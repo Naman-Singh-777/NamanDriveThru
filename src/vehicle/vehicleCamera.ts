@@ -4,6 +4,27 @@ import type { Vehicle } from './vehicle'
 // Fixed third-person chase camera: above/behind the car, looking forward along
 // its travel direction. No orbit, no free look — only smooth follow + a simple
 // obstruction check so it doesn't clip through pillars/railings/terrain.
+// The follow smoothing used to be `pos.lerp(target, 1 - a^dt)` once per frame. That lags the car by
+// a different distance at every frame time (about 10.1 units behind at 16.7 ms and 9.3 at 33 ms, at
+// 100 units/s, and far closer after one long frame), so with uneven frame times the camera-to-car
+// distance flipped from frame to frame and the car seemed to jump back and forth on screen. The
+// follow below solves the same first-order filter exactly for a target that moves in a straight line
+// over the frame, so the lag is the same at any frame time. The rates are the ones that give exactly
+// the old lag at a steady 60 fps, so the feel at 60 fps is unchanged.
+const REF_DT = 1 / 60
+const POS_RATE = (Math.pow(0.0001, -REF_DT) - 1) / REF_DT // 1/s, about 9.96
+const LOOK_RATE = (Math.pow(0.00005, -REF_DT) - 1) / REF_DT // 1/s, about 10.8
+
+// y <- the filtered value after `dt` seconds, x0 -> x1 being how the target moved over that time.
+function follow(y: THREE.Vector3, x0: THREE.Vector3, x1: THREE.Vector3, rate: number, dt: number): void {
+  if (dt <= 1e-6) return
+  const e = Math.exp(-rate * dt)
+  const k = (1 - e) / (rate * dt) // moving-target lag term
+  y.x = x1.x - (x1.x - x0.x) * k + (y.x - x0.x) * e
+  y.y = x1.y - (x1.y - x0.y) * k + (y.y - x0.y) * e
+  y.z = x1.z - (x1.z - x0.z) * k + (y.z - x0.z) * e
+}
+
 export class VehicleCamera {
   private camera: THREE.PerspectiveCamera
   private raycaster = new THREE.Raycaster()
@@ -18,6 +39,8 @@ export class VehicleCamera {
   private readonly toCam = new THREE.Vector3()
   private readonly rayDir = new THREE.Vector3()
   private readonly lookTarget = new THREE.Vector3()
+  private readonly prevDesired = new THREE.Vector3()
+  private readonly prevLookTarget = new THREE.Vector3()
   private readonly hitPoint = new THREE.Vector3()
   private readonly ray = new THREE.Ray()
   private readonly candidates: THREE.Object3D[] = []
@@ -80,11 +103,11 @@ export class VehicleCamera {
       this.currentLookAt.copy(lookTarget)
       this.initialized = true
     } else {
-      const posLerp = 1 - Math.pow(0.0001, dt)
-      const lookLerp = 1 - Math.pow(0.00005, dt)
-      this.currentPos.lerp(desired, posLerp)
-      this.currentLookAt.lerp(lookTarget, lookLerp)
+      follow(this.currentPos, this.prevDesired, desired, POS_RATE, dt)
+      follow(this.currentLookAt, this.prevLookTarget, lookTarget, LOOK_RATE, dt)
     }
+    this.prevDesired.copy(desired)
+    this.prevLookTarget.copy(lookTarget)
 
     this.camera.position.copy(this.currentPos)
     this.camera.up.set(0, 1, 0)
