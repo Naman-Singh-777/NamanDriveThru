@@ -431,6 +431,16 @@ export function applyPortShip(root: THREE.Object3D): void {
   lightAt('Berth_LampPort', new THREE.Vector3(bc.x, bridge.min.y + 1.2, bridge.min.z - 0.6), 0xff3322)
   pierLamps.forEach((q, i) => lightAt('Berth_LampPier', q, i === 0 ? 0xff3322 : 0x33ff66))
 
+  // the exported window strips sit flush with the tier walls, so at a distance the wall wins the depth
+  // test in patches and the strips show up as a jagged streak; pull them forward in depth only
+  for (const n of ['Ship_Bridge_Windows_Tier2', 'Ship_Bridge_Windows_Tier3']) {
+    const wm = (root.getObjectByName(n) as THREE.Mesh | undefined)?.material as THREE.Material | undefined
+    if (!wm) continue
+    wm.polygonOffset = true
+    wm.polygonOffsetFactor = -4
+    wm.polygonOffsetUnits = -4
+  }
+
   // 5. west crane: the boom is carried out over a hold on a box jib with a mast and stays, and
   // the existing hoist load is moved out on it, so the container comes down on the ship's deck
   root.updateMatrixWorld(true)
